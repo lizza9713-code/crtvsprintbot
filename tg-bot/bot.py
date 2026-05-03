@@ -2,6 +2,7 @@ import asyncio
 import logging
 import random
 import os
+import json
 import pandas as pd
 from collections import defaultdict
 from aiogram import Bot, Dispatcher, types, F
@@ -114,6 +115,40 @@ def load_db():
             logging.warning(f"Could not load sheet '{sheet}': {e}")
 
 load_db()
+
+
+# ── Persistence ───────────────────────────────────────────────────────────────
+
+DATA_PATH = os.path.join(os.path.dirname(__file__), 'data.json')
+
+def save_data():
+    try:
+        payload = {
+            'user_data': {str(k): v for k, v in user_data.items()},
+            'task_ratings': task_ratings,
+            'user_votes': {str(k): v for k, v in user_votes.items()},
+        }
+        with open(DATA_PATH, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logging.error(f"Failed to save data: {e}")
+
+def load_data():
+    if not os.path.exists(DATA_PATH):
+        return
+    try:
+        with open(DATA_PATH, 'r', encoding='utf-8') as f:
+            payload = json.load(f)
+        for k, v in payload.get('user_data', {}).items():
+            user_data[int(k)] = v
+        task_ratings.update(payload.get('task_ratings', {}))
+        for k, v in payload.get('user_votes', {}).items():
+            user_votes[int(k)] = v
+        logging.info(f"Loaded saved data: {len(user_data)} users, {len(task_ratings)} tasks")
+    except Exception as e:
+        logging.error(f"Failed to load data: {e}")
+
+load_data()
 
 
 # ── User data ─────────────────────────────────────────────────────────────────
@@ -291,6 +326,7 @@ def generate_task(user_id: int, categories: list) -> tuple[str, dict]:
 
     # Register in global ratings
     task_ratings[task_key] = {'likes': 0, 'dislikes': 0, 'text': text, 'items': result}
+    save_data()
 
     return text, task_data
 
@@ -371,6 +407,7 @@ async def ob_complexity(callback: types.CallbackQuery, state: FSMContext):
     u['role'] = data.get('role')
     u['complexity'] = lvl
     await state.clear()
+    save_data()
     await send_new(
         callback,
         "Отлично! Теперь я готов раскачать твою фантазию. 🚀",
@@ -555,6 +592,7 @@ async def cb_rate(callback: types.CallbackQuery):
     except Exception:
         task_num = 0
 
+    save_data()
     current_vote = user_votes[user_id].get(task_key)
     await callback.message.edit_reply_markup(
         reply_markup=after_task_keyboard(task_key, task_num, current_vote)
@@ -618,6 +656,7 @@ async def cb_set_role(callback: types.CallbackQuery):
     role = callback.data[len("set_role_"):]
     u = get_user(callback.from_user.id)
     u['role'] = role
+    save_data()
     await callback.answer(f"Роль: {ROLE_DISPLAY.get(role, role)}")
     await show_main_menu(callback, callback.from_user.id)
 
@@ -634,6 +673,7 @@ async def cb_set_complexity(callback: types.CallbackQuery):
     lvl = int(callback.data[len("set_complexity_"):])
     u = get_user(callback.from_user.id)
     u['complexity'] = lvl
+    save_data()
     await callback.answer(f"Сложность: {COMPLEXITY_LABELS[lvl]}")
     await show_main_menu(callback, callback.from_user.id)
 
@@ -646,6 +686,7 @@ async def cb_fav_add(callback: types.CallbackQuery):
     last = u.get('last_task')
     if last and last not in u['favorites']:
         u['favorites'].append(last)
+        save_data()
         await callback.answer("⭐ Добавлено в избранное!")
     else:
         await callback.answer("Уже в избранном или задание не найдено.")
@@ -692,6 +733,7 @@ async def cb_fav_del(callback: types.CallbackQuery):
     idx = int(callback.data.split("_")[-1])
     if idx < len(u['favorites']):
         u['favorites'].pop(idx)
+        save_data()
         await callback.answer("Удалено из избранного.")
     favs = u['favorites']
     if favs:

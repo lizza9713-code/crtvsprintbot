@@ -18,22 +18,34 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
-SHEET_NAMES = ['Герои_предметы', 'Места_действия', 'Действия', 'Эмоции', 'Ощущения', 'Атмосфера', 'Жанры']
-
-EMOJI_MAP = {
-    'Герои_предметы': '🧑',
-    'Места_действия': '🏠',
-    'Действия': '⚡',
-    'Эмоции': '😊',
-    'Ощущения': '🔥',
-    'Атмосфера': '🌫️',
-    'Жанры': '📚',
+# Mapping from display category names to actual Excel sheet names
+CATEGORY_SHEET_MAP = {
+    'Герои':       ('Герои с тегами',    None),   # (sheet_name, header_row)
+    'Места':       ('место с тегами',    None),
+    'Действия':    ('действие',          1),       # first row is header row
+    'Эмоции':      ('Эмоции с тегом',   None),
+    'Ощущения':    ('ощущения с тегом', None),
+    'Атмосфера':   ('Атмосфера с тегом',None),
+    'Жанры':       ('Жанр с тегом',     None),
 }
 
+CATEGORY_NAMES = list(CATEGORY_SHEET_MAP.keys())
+
+EMOJI_MAP = {
+    'Герои':     '🧑',
+    'Места':     '🏠',
+    'Действия':  '⚡',
+    'Эмоции':    '😊',
+    'Ощущения':  '🔥',
+    'Атмосфера': '🌫️',
+    'Жанры':     '📚',
+}
+
+# Пригодность values in the Excel file use Russian labels
 AUDIENCE_LABELS = {
-    'writer': '✍️ Писатель/поэт',
-    'artist': '🎨 Художник/дизайнер',
-    'screenwriter': '🎬 Сценарист',
+    'писатель':   '✍️ Писатель/поэт',
+    'художник':   '🎨 Художник/дизайнер',
+    'сценарист':  '🎬 Сценарист',
 }
 
 db = {}
@@ -45,10 +57,14 @@ def load_db():
     if not os.path.exists(db_path):
         logging.warning("database.xlsx not found — bot will run without data")
         return
-    for sheet in SHEET_NAMES:
+    for cat, (sheet, header) in CATEGORY_SHEET_MAP.items():
         try:
-            db[sheet] = pd.read_excel(db_path, sheet_name=sheet)
-            logging.info(f"Loaded sheet: {sheet} ({len(db[sheet])} rows)")
+            kwargs = {'sheet_name': sheet}
+            if header is not None:
+                kwargs['header'] = header
+            df = pd.read_excel(db_path, **kwargs)
+            db[cat] = df
+            logging.info(f"Loaded '{cat}' from sheet '{sheet}' ({len(df)} rows)")
         except Exception as e:
             logging.warning(f"Could not load sheet '{sheet}': {e}")
 
@@ -61,7 +77,7 @@ def get_user(user_id: int) -> dict:
         user_data[user_id] = {
             'audience': [],
             'complexity': 2,
-            'categories': list(SHEET_NAMES),
+            'categories': list(CATEGORY_NAMES),
             'favorites': [],
             'task_counter': 0,
         }
@@ -115,7 +131,7 @@ def complexity_keyboard(current: int) -> InlineKeyboardMarkup:
 
 def categories_keyboard(selected: list) -> InlineKeyboardMarkup:
     rows = []
-    for cat in SHEET_NAMES:
+    for cat in CATEGORY_NAMES:
         mark = "✅" if cat in selected else "☐"
         rows.append([InlineKeyboardButton(text=f"{mark} {cat}", callback_data=f"cat_{cat}")])
     rows.append([
@@ -150,14 +166,14 @@ def generate_task(user_id: int) -> tuple[str, dict]:
     u['task_counter'] += 1
     task_num = u['task_counter']
     complexity = u['complexity']
-    audience = u['audience']
+    audience = u['audience']       # list of Russian keys: 'писатель', 'художник', 'сценарист'
     categories = list(u['categories'])
 
     if complexity == 1:
         max_cats = 3
     elif complexity == 2:
-        if 'Герои_предметы' not in categories:
-            categories.insert(0, 'Герои_предметы')
+        if 'Герои' not in categories:
+            categories.insert(0, 'Герои')
         max_cats = 4
     else:
         if 'Жанры' not in categories:
@@ -170,25 +186,39 @@ def generate_task(user_id: int) -> tuple[str, dict]:
     for cat in categories[:max_cats]:
         if cat not in db or db[cat].empty:
             continue
-        df = db[cat]
-        # Filter by audience if column exists and audience is set
+        df = db[cat].copy()
+
+        # Filter by audience: Пригодность contains audience key OR "все"
         if audience and 'Пригодность' in df.columns:
-            mask = df['Пригодность'].astype(str).str.contains('|'.join(audience), na=False)
-            df = df[mask]
-        # Filter by complexity if column exists
+            aud_pattern = '|'.join(audience) + '|все'
+            mask = df['Пригодность'].astype(str).str.lower().str.contains(
+                aud_pattern, na=False
+            )
+            filtered = df[mask]
+            if not filtered.empty:
+                df = filtered
+
+        # Filter by complexity
         if 'Сложность' in df.columns:
-            df = df[df['Сложность'] <= complexity]
+            try:
+                filtered = df[pd.to_numeric(df['Сложность'], errors='coerce') <= complexity]
+                if not filtered.empty:
+                    df = filtered
+            except Exception:
+                pass
+
         if df.empty:
             continue
+
         col = 'Запись' if 'Запись' in df.columns else df.columns[0]
-        result[cat] = random.choice(df[col].tolist())
+        result[cat] = random.choice(df[col].dropna().tolist())
 
     lines = [f"🎨 *Задание №{task_num}*\n"]
     for cat, item in result.items():
         lines.append(f"{EMOJI_MAP.get(cat, '📄')} *{cat}:* {item}")
 
     if not result:
-        lines.append("_(нет данных — загрузите database.xlsx)_")
+        lines.append("_(нет данных — проверьте database.xlsx)_")
 
     text = "\n".join(lines)
     return text, {'num': task_num, 'text': text, 'items': result}

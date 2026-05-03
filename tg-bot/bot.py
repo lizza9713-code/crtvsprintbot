@@ -295,6 +295,17 @@ def generate_task(user_id: int, categories: list) -> tuple[str, dict]:
     return text, task_data
 
 
+# ── Helper: send new message, remove old keyboard ────────────────────────────
+
+async def send_new(callback: types.CallbackQuery, text: str, reply_markup=None, parse_mode: str | None = None):
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)
+    await callback.answer()
+
+
 # ── Helper: show main menu ────────────────────────────────────────────────────
 
 async def show_main_menu(target, user_id: int):
@@ -311,8 +322,7 @@ async def show_main_menu(target, user_id: int):
     if isinstance(target, types.Message):
         await target.answer(text, reply_markup=returning_keyboard(), parse_mode="Markdown")
     else:
-        await target.message.edit_text(text, reply_markup=returning_keyboard(), parse_mode="Markdown")
-        await target.answer()
+        await send_new(target, text, reply_markup=returning_keyboard(), parse_mode="Markdown")
 
 
 # ── /start ────────────────────────────────────────────────────────────────────
@@ -351,11 +361,7 @@ async def ob_role(callback: types.CallbackQuery, state: FSMContext):
     role = callback.data[len("ob_role_"):]
     await state.update_data(role=role)
     await state.set_state(Onboarding.complexity)
-    await callback.message.edit_text(
-        "Прекрасно, творец! Выбери уровень сложности заданий:",
-        reply_markup=complexity_onboard_keyboard(),
-    )
-    await callback.answer()
+    await send_new(callback, "Прекрасно, творец! Выбери уровень сложности заданий:", reply_markup=complexity_onboard_keyboard())
 
 @dp.callback_query(Onboarding.complexity, F.data.startswith("ob_complexity_"))
 async def ob_complexity(callback: types.CallbackQuery, state: FSMContext):
@@ -365,13 +371,13 @@ async def ob_complexity(callback: types.CallbackQuery, state: FSMContext):
     u['role'] = data.get('role')
     u['complexity'] = lvl
     await state.clear()
-    await callback.message.edit_text(
+    await send_new(
+        callback,
         "Отлично! Теперь я готов раскачать твою фантазию. 🚀",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🎲 Новое задание", callback_data="new_task")]
         ]),
     )
-    await callback.answer()
 
 
 # ── Main menu ─────────────────────────────────────────────────────────────────
@@ -399,14 +405,13 @@ RULES_TEXT = (
 
 @dp.callback_query(F.data == "bot_rules")
 async def cb_bot_rules(callback: types.CallbackQuery):
-    await callback.message.edit_text(
-        RULES_TEXT,
+    await send_new(
+        callback, RULES_TEXT,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔙 Главное меню", callback_data="main_menu")]
         ]),
         parse_mode="Markdown",
     )
-    await callback.answer()
 
 
 # ── New task → Category selection ─────────────────────────────────────────────
@@ -426,7 +431,8 @@ async def cb_new_task(callback: types.CallbackQuery, state: FSMContext):
 
     mandatory_text = f" (обязательно: {', '.join(mandatory)})" if mandatory else ""
     max_text = f"до {max_cats}" if max_cats < len(CATEGORY_NAMES) else "любые"
-    await callback.message.edit_text(
+    await send_new(
+        callback,
         f"📂 *Выбери категории для задания*\n\n"
         f"Уровень {complexity}{mandatory_text}\n"
         f"Можно выбрать {max_text} категорий.\n\n"
@@ -434,7 +440,6 @@ async def cb_new_task(callback: types.CallbackQuery, state: FSMContext):
         reply_markup=category_select_keyboard(complexity, selected),
         parse_mode="Markdown",
     )
-    await callback.answer()
 
 
 @dp.callback_query(CategorySelect.selecting, F.data == "cat_mandatory")
@@ -500,12 +505,11 @@ async def cb_cat_confirm(callback: types.CallbackQuery, state: FSMContext):
     u['last_task'] = task_data
     task_key = task_data['key']
 
-    await callback.message.edit_text(
-        text,
+    await send_new(
+        callback, text,
         reply_markup=after_task_keyboard(task_key, task_data['num']),
         parse_mode="Markdown",
     )
-    await callback.answer()
 
 
 # ── Ratings ───────────────────────────────────────────────────────────────────
@@ -607,11 +611,7 @@ async def cmd_stats(message: types.Message):
 @dp.callback_query(F.data == "change_role")
 async def cb_change_role(callback: types.CallbackQuery):
     u = get_user(callback.from_user.id)
-    await callback.message.edit_text(
-        "Выбери свою роль:",
-        reply_markup=change_role_keyboard(u['role'] or ''),
-    )
-    await callback.answer()
+    await send_new(callback, "Выбери свою роль:", reply_markup=change_role_keyboard(u['role'] or ''))
 
 @dp.callback_query(F.data.startswith("set_role_"))
 async def cb_set_role(callback: types.CallbackQuery):
@@ -627,11 +627,7 @@ async def cb_set_role(callback: types.CallbackQuery):
 @dp.callback_query(F.data == "change_complexity")
 async def cb_change_complexity(callback: types.CallbackQuery):
     u = get_user(callback.from_user.id)
-    await callback.message.edit_text(
-        "Выбери уровень сложности:",
-        reply_markup=change_complexity_keyboard(u['complexity'] or 2),
-    )
-    await callback.answer()
+    await send_new(callback, "Выбери уровень сложности:", reply_markup=change_complexity_keyboard(u['complexity'] or 2))
 
 @dp.callback_query(F.data.startswith("set_complexity_"))
 async def cb_set_complexity(callback: types.CallbackQuery):
@@ -659,7 +655,8 @@ async def cb_favorites(callback: types.CallbackQuery):
     u = get_user(callback.from_user.id)
     favs = u['favorites']
     if not favs:
-        await callback.message.edit_text(
+        await send_new(
+            callback,
             "⭐ *Избранное пусто*\n\nГенерируй задания и сохраняй понравившиеся!",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔙 Главное меню", callback_data="main_menu")]
@@ -667,12 +664,12 @@ async def cb_favorites(callback: types.CallbackQuery):
             parse_mode="Markdown",
         )
     else:
-        await callback.message.edit_text(
+        await send_new(
+            callback,
             f"⭐ *Избранное* — {len(favs)} заданий:",
             reply_markup=favorites_keyboard(favs),
             parse_mode="Markdown",
         )
-    await callback.answer()
 
 @dp.callback_query(F.data.startswith("fav_view_"))
 async def cb_fav_view(callback: types.CallbackQuery):
@@ -687,8 +684,7 @@ async def cb_fav_view(callback: types.CallbackQuery):
         [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"fav_del_{idx}")],
         [InlineKeyboardButton(text="🔙 Избранное", callback_data="favorites")],
     ])
-    await callback.message.edit_text(fav['text'], reply_markup=kb, parse_mode="Markdown")
-    await callback.answer()
+    await send_new(callback, fav['text'], reply_markup=kb, parse_mode="Markdown")
 
 @dp.callback_query(F.data.startswith("fav_del_"))
 async def cb_fav_del(callback: types.CallbackQuery):
@@ -699,13 +695,15 @@ async def cb_fav_del(callback: types.CallbackQuery):
         await callback.answer("Удалено из избранного.")
     favs = u['favorites']
     if favs:
-        await callback.message.edit_text(
+        await send_new(
+            callback,
             f"⭐ *Избранное* — {len(favs)} заданий:",
             reply_markup=favorites_keyboard(favs),
             parse_mode="Markdown",
         )
     else:
-        await callback.message.edit_text(
+        await send_new(
+            callback,
             "⭐ *Избранное пусто*\n\nГенерируй задания и сохраняй понравившиеся!",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="🔙 Главное меню", callback_data="main_menu")]
@@ -719,7 +717,8 @@ async def cb_fav_del(callback: types.CallbackQuery):
 @dp.callback_query(F.data == "feedback")
 async def cb_feedback_start(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(Feedback.waiting)
-    await callback.message.edit_text(
+    await send_new(
+        callback,
         "💬 *Обратная связь*\n\n"
         "Напиши свой отзыв или пожелание — я передам его автору бота.\n\n"
         "Просто отправь сообщение:",
@@ -728,7 +727,6 @@ async def cb_feedback_start(callback: types.CallbackQuery, state: FSMContext):
         ]),
         parse_mode="Markdown",
     )
-    await callback.answer()
 
 @dp.callback_query(F.data == "feedback_cancel")
 async def cb_feedback_cancel(callback: types.CallbackQuery, state: FSMContext):

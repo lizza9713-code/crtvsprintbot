@@ -3,6 +3,7 @@ import logging
 import random
 import os
 import pandas as pd
+from collections import defaultdict
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -44,6 +45,16 @@ EMOJI_MAP = {
     'Жанры':     '📚',
 }
 
+# Mandatory categories per complexity level
+MANDATORY = {
+    1: [],
+    2: ['Герои'],
+    3: ['Жанры', 'Атмосфера'],
+}
+
+# Max total categories per level
+MAX_CATS = {1: 3, 2: 4, 3: len(CATEGORY_NAMES)}
+
 ROLES = [
     ('писатель',  '✍️ Писатель, поэт'),
     ('сценарист', '🎬 Сценарист'),
@@ -56,12 +67,21 @@ COMPLEXITY_LABELS = {1: '1 — лёгкий', 2: '2 — средний', 3: '3 �
 db = {}
 user_data = {}
 
+# ── Ratings storage ───────────────────────────────────────────────────────────
+# task_ratings[task_key] = {'likes': 0, 'dislikes': 0, 'text': '', 'items': {}}
+task_ratings: dict = {}
+# user_votes[user_id][task_key] = 'like' | 'dislike'
+user_votes: dict = defaultdict(dict)
+
 
 # ── FSM States ────────────────────────────────────────────────────────────────
 
 class Onboarding(StatesGroup):
     role = State()
     complexity = State()
+
+class CategorySelect(StatesGroup):
+    selecting = State()
 
 class Feedback(StatesGroup):
     waiting = State()
@@ -95,7 +115,6 @@ def get_user(user_id: int) -> dict:
         user_data[user_id] = {
             'role': None,
             'complexity': None,
-            'categories': list(CATEGORY_NAMES),
             'favorites': [],
             'task_counter': 0,
             'last_task': None,
@@ -123,20 +142,66 @@ def complexity_onboard_keyboard() -> InlineKeyboardMarkup:
 
 def returning_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎲 Новое задание",              callback_data="new_task")],
-        [InlineKeyboardButton(text="🔄 Сменить роль",              callback_data="change_role")],
-        [InlineKeyboardButton(text="📊 Изменить уровень сложности", callback_data="change_complexity")],
-        [InlineKeyboardButton(text="⭐ Избранное",                  callback_data="favorites")],
-        [InlineKeyboardButton(text="💬 Оставить отзыв",             callback_data="feedback")],
+        [InlineKeyboardButton(text="🎲 Новое задание",               callback_data="new_task")],
+        [InlineKeyboardButton(text="🔄 Сменить роль",               callback_data="change_role")],
+        [InlineKeyboardButton(text="📊 Изменить уровень сложности",  callback_data="change_complexity")],
+        [InlineKeyboardButton(text="⭐ Избранное",                   callback_data="favorites")],
+        [InlineKeyboardButton(text="💬 Оставить отзыв",              callback_data="feedback")],
     ])
 
-def after_task_keyboard(task_num: int) -> InlineKeyboardMarkup:
+def category_select_keyboard(complexity: int, selected: list) -> InlineKeyboardMarkup:
+    mandatory = MANDATORY[complexity]
+    max_cats = MAX_CATS[complexity]
+    optional_selected = len([c for c in selected if c not in mandatory])
+    max_optional = max_cats - len(mandatory)
+
+    rows = []
+    for cat in CATEGORY_NAMES:
+        if cat in mandatory:
+            rows.append([InlineKeyboardButton(
+                text=f"🔒 {cat}",
+                callback_data="cat_mandatory"
+            )])
+        elif cat in selected:
+            rows.append([InlineKeyboardButton(
+                text=f"✅ {cat}",
+                callback_data=f"catsel_{cat}"
+            )])
+        else:
+            # Show as disabled if max reached
+            if optional_selected >= max_optional:
+                rows.append([InlineKeyboardButton(
+                    text=f"☐ {cat}",
+                    callback_data="cat_max_reached"
+                )])
+            else:
+                rows.append([InlineKeyboardButton(
+                    text=f"☐ {cat}",
+                    callback_data=f"catsel_{cat}"
+                )])
+
+    total = len(selected)
+    hint = f"{total}/{max_cats}"
+    rows.append([InlineKeyboardButton(
+        text=f"✨ Сгенерировать ({hint})",
+        callback_data="catsel_confirm"
+    )])
+    rows.append([InlineKeyboardButton(text="🔙 Главное меню", callback_data="main_menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def after_task_keyboard(task_key: str, task_num: int, user_vote: str | None = None) -> InlineKeyboardMarkup:
+    like_text    = "👍✅" if user_vote == 'like'    else "👍"
+    dislike_text = "👎✅" if user_vote == 'dislike' else "👎"
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="⭐ В избранное", callback_data=f"fav_add_{task_num}"),
-            InlineKeyboardButton(text="🎲 Ещё",         callback_data="new_task"),
+            InlineKeyboardButton(text=like_text,    callback_data=f"rate_like_{task_key}"),
+            InlineKeyboardButton(text=dislike_text, callback_data=f"rate_dislike_{task_key}"),
+            InlineKeyboardButton(text="⭐ Сохранить", callback_data=f"fav_add_{task_num}"),
         ],
-        [InlineKeyboardButton(text="🏠 Главное меню",   callback_data="main_menu")],
+        [
+            InlineKeyboardButton(text="🎲 Ещё",       callback_data="new_task"),
+            InlineKeyboardButton(text="🏠 Меню",      callback_data="main_menu"),
+        ],
     ])
 
 def favorites_keyboard(favorites: list) -> InlineKeyboardMarkup:
@@ -172,29 +237,15 @@ def change_role_keyboard(current: str) -> InlineKeyboardMarkup:
 
 # ── Task generation ───────────────────────────────────────────────────────────
 
-def generate_task(user_id: int) -> tuple[str, dict]:
+def generate_task(user_id: int, categories: list) -> tuple[str, dict]:
     u = get_user(user_id)
     u['task_counter'] += 1
     task_num = u['task_counter']
     complexity = u['complexity'] or 2
     audience = [u['role']] if u['role'] else []
-    categories = list(u['categories'])
-
-    if complexity == 1:
-        max_cats = 3
-    elif complexity == 2:
-        if 'Герои' not in categories:
-            categories.insert(0, 'Герои')
-        max_cats = 4
-    else:
-        if 'Жанры' not in categories:
-            categories.append('Жанры')
-        if 'Атмосфера' not in categories:
-            categories.append('Атмосфера')
-        max_cats = len(categories)
 
     result = {}
-    for cat in categories[:max_cats]:
+    for cat in categories:
         if cat not in db or db[cat].empty:
             continue
         df = db[cat].copy()
@@ -226,10 +277,16 @@ def generate_task(user_id: int) -> tuple[str, dict]:
         lines.append("_(нет данных — проверьте database.xlsx)_")
 
     text = "\n".join(lines)
-    return text, {'num': task_num, 'text': text, 'items': result}
+    task_key = f"{user_id}:{task_num}"
+    task_data = {'num': task_num, 'key': task_key, 'text': text, 'items': result}
+
+    # Register in global ratings
+    task_ratings[task_key] = {'likes': 0, 'dislikes': 0, 'text': text, 'items': result}
+
+    return text, task_data
 
 
-# ── Helper: show main menu text ───────────────────────────────────────────────
+# ── Helper: show main menu ────────────────────────────────────────────────────
 
 async def show_main_menu(target, user_id: int):
     u = get_user(user_id)
@@ -282,7 +339,6 @@ async def ob_role(callback: types.CallbackQuery, state: FSMContext):
     )
     await callback.answer()
 
-
 @dp.callback_query(Onboarding.complexity, F.data.startswith("ob_complexity_"))
 async def ob_complexity(callback: types.CallbackQuery, state: FSMContext):
     lvl = int(callback.data[len("ob_complexity_"):])
@@ -308,20 +364,197 @@ async def cb_main_menu(callback: types.CallbackQuery, state: FSMContext):
     await show_main_menu(callback, callback.from_user.id)
 
 
-# ── New task ──────────────────────────────────────────────────────────────────
+# ── New task → Category selection ─────────────────────────────────────────────
 
 @dp.callback_query(F.data == "new_task")
-async def cb_new_task(callback: types.CallbackQuery):
+async def cb_new_task(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
-    text, task_data = generate_task(user_id)
     u = get_user(user_id)
-    u['last_task'] = task_data
+    complexity = u['complexity'] or 2
+    mandatory = MANDATORY[complexity]
+    max_cats = MAX_CATS[complexity]
+
+    # Start with mandatory pre-selected
+    selected = list(mandatory)
+    await state.set_state(CategorySelect.selecting)
+    await state.update_data(selected=selected)
+
+    mandatory_text = f" (обязательно: {', '.join(mandatory)})" if mandatory else ""
+    max_text = f"до {max_cats}" if max_cats < len(CATEGORY_NAMES) else "любые"
     await callback.message.edit_text(
-        text,
-        reply_markup=after_task_keyboard(task_data['num']),
+        f"📂 *Выбери категории для задания*\n\n"
+        f"Уровень {complexity}{mandatory_text}\n"
+        f"Можно выбрать {max_text} категорий.\n\n"
+        f"🔒 — обязательная  ✅ — выбрана  ☐ — не выбрана",
+        reply_markup=category_select_keyboard(complexity, selected),
         parse_mode="Markdown",
     )
     await callback.answer()
+
+
+@dp.callback_query(CategorySelect.selecting, F.data == "cat_mandatory")
+async def cb_cat_mandatory(callback: types.CallbackQuery):
+    await callback.answer("Эта категория обязательна и не может быть снята.", show_alert=False)
+
+@dp.callback_query(CategorySelect.selecting, F.data == "cat_max_reached")
+async def cb_cat_max_reached(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    u = get_user(callback.from_user.id)
+    complexity = u['complexity'] or 2
+    max_cats = MAX_CATS[complexity]
+    await callback.answer(f"Максимум {max_cats} категорий. Сними одну, чтобы добавить другую.", show_alert=True)
+
+@dp.callback_query(CategorySelect.selecting, F.data.startswith("catsel_"))
+async def cb_cat_toggle(callback: types.CallbackQuery, state: FSMContext):
+    cat = callback.data[len("catsel_"):]
+    data = await state.get_data()
+    u = get_user(callback.from_user.id)
+    complexity = u['complexity'] or 2
+    mandatory = MANDATORY[complexity]
+    max_cats = MAX_CATS[complexity]
+    selected: list = list(data.get('selected', mandatory))
+
+    if cat in selected:
+        # Only remove if not mandatory
+        if cat not in mandatory:
+            selected.remove(cat)
+    else:
+        if len(selected) < max_cats:
+            selected.append(cat)
+        else:
+            await callback.answer(f"Максимум {max_cats} категорий!", show_alert=True)
+            return
+
+    await state.update_data(selected=selected)
+    await callback.message.edit_reply_markup(
+        reply_markup=category_select_keyboard(complexity, selected)
+    )
+    await callback.answer()
+
+@dp.callback_query(CategorySelect.selecting, F.data == "catsel_confirm")
+async def cb_cat_confirm(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    selected: list = data.get('selected', [])
+    user_id = callback.from_user.id
+    u = get_user(user_id)
+    complexity = u['complexity'] or 2
+    mandatory = MANDATORY[complexity]
+
+    if not selected:
+        await callback.answer("Выбери хотя бы одну категорию!", show_alert=True)
+        return
+
+    # Check mandatory
+    for m in mandatory:
+        if m not in selected:
+            await callback.answer(f"Категория «{m}» обязательна!", show_alert=True)
+            return
+
+    await state.clear()
+    text, task_data = generate_task(user_id, selected)
+    u['last_task'] = task_data
+    task_key = task_data['key']
+
+    await callback.message.edit_text(
+        text,
+        reply_markup=after_task_keyboard(task_key, task_data['num']),
+        parse_mode="Markdown",
+    )
+    await callback.answer()
+
+
+# ── Ratings ───────────────────────────────────────────────────────────────────
+
+@dp.callback_query(F.data.startswith("rate_like_") | F.data.startswith("rate_dislike_"))
+async def cb_rate(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    data = callback.data
+
+    if data.startswith("rate_like_"):
+        vote = 'like'
+        task_key = data[len("rate_like_"):]
+    else:
+        vote = 'dislike'
+        task_key = data[len("rate_dislike_"):]
+
+    if task_key not in task_ratings:
+        await callback.answer("Задание не найдено.", show_alert=False)
+        return
+
+    existing = user_votes[user_id].get(task_key)
+
+    if existing == vote:
+        # Remove vote
+        user_votes[user_id].pop(task_key)
+        task_ratings[task_key]['likes' if vote == 'like' else 'dislikes'] -= 1
+        await callback.answer("Оценка снята.")
+    elif existing:
+        # Switch vote
+        task_ratings[task_key]['likes' if existing == 'like' else 'dislikes'] -= 1
+        task_ratings[task_key]['likes' if vote == 'like' else 'dislikes'] += 1
+        user_votes[user_id][task_key] = vote
+        await callback.answer("👍 Нравится!" if vote == 'like' else "👎 Не нравится")
+    else:
+        # New vote
+        task_ratings[task_key]['likes' if vote == 'like' else 'dislikes'] += 1
+        user_votes[user_id][task_key] = vote
+        await callback.answer("👍 Нравится!" if vote == 'like' else "👎 Не нравится")
+
+    # Find task_num from key
+    try:
+        task_num = int(task_key.split(":")[1])
+    except Exception:
+        task_num = 0
+
+    current_vote = user_votes[user_id].get(task_key)
+    await callback.message.edit_reply_markup(
+        reply_markup=after_task_keyboard(task_key, task_num, current_vote)
+    )
+
+
+# ── /stats (admin only) ───────────────────────────────────────────────────────
+
+@dp.message(Command("stats"))
+async def cmd_stats(message: types.Message):
+    if ADMIN_CHAT_ID and str(message.from_user.id) != str(ADMIN_CHAT_ID):
+        return
+
+    total_users = len(user_data)
+    total_tasks = sum(u['task_counter'] for u in user_data.values())
+    total_likes = sum(r['likes'] for r in task_ratings.values())
+    total_dislikes = sum(r['dislikes'] for r in task_ratings.values())
+
+    # Top liked tasks
+    rated = [(k, v) for k, v in task_ratings.items() if v['likes'] > 0]
+    top = sorted(rated, key=lambda x: x[1]['likes'], reverse=True)[:5]
+
+    # Category stats from liked tasks
+    cat_likes: dict = defaultdict(int)
+    for _, r in task_ratings.items():
+        if r['likes'] > 0:
+            for cat in r.get('items', {}):
+                cat_likes[cat] += r['likes']
+
+    lines = [
+        "📊 *Статистика бота*\n",
+        f"👤 Пользователей: *{total_users}*",
+        f"🎲 Заданий сгенерировано: *{total_tasks}*",
+        f"👍 Лайков: *{total_likes}*",
+        f"👎 Дизлайков: *{total_dislikes}*",
+    ]
+
+    if cat_likes:
+        lines.append("\n🏆 *Популярные категории (по лайкам):*")
+        for cat, cnt in sorted(cat_likes.items(), key=lambda x: -x[1]):
+            lines.append(f"  {EMOJI_MAP.get(cat, '📄')} {cat}: {cnt}")
+
+    if top:
+        lines.append("\n⭐ *Топ заданий по лайкам:*")
+        for key, r in top:
+            preview = r['text'][:80].replace('\n', ' ')
+            lines.append(f"  👍{r['likes']} — {preview}…")
+
+    await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
 # ── Change role ───────────────────────────────────────────────────────────────
@@ -340,8 +573,7 @@ async def cb_set_role(callback: types.CallbackQuery):
     role = callback.data[len("set_role_"):]
     u = get_user(callback.from_user.id)
     u['role'] = role
-    label = ROLE_DISPLAY.get(role, role)
-    await callback.answer(f"Роль: {label}")
+    await callback.answer(f"Роль: {ROLE_DISPLAY.get(role, role)}")
     await show_main_menu(callback, callback.from_user.id)
 
 

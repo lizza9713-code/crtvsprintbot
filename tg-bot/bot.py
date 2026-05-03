@@ -184,7 +184,7 @@ def category_select_keyboard(complexity: int, selected: list) -> InlineKeyboardM
     hint = f"{total}/{max_cats}"
     rows.append([InlineKeyboardButton(
         text=f"✨ Сгенерировать ({hint})",
-        callback_data="catsel_confirm"
+        callback_data="do_generate"
     )])
     rows.append([InlineKeyboardButton(text="🔙 Главное меню", callback_data="main_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -431,7 +431,7 @@ async def cb_cat_toggle(callback: types.CallbackQuery, state: FSMContext):
     )
     await callback.answer()
 
-@dp.callback_query(CategorySelect.selecting, F.data == "catsel_confirm")
+@dp.callback_query(CategorySelect.selecting, F.data == "do_generate")
 async def cb_cat_confirm(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     selected: list = data.get('selected', [])

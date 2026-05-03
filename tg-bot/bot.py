@@ -64,6 +64,14 @@ ROLE_DISPLAY = {key: label for key, label in ROLES}
 
 COMPLEXITY_LABELS = {1: '1 — лёгкий', 2: '2 — средний', 3: '3 — тяжёлый'}
 
+ROLE_GENITIVE = {
+    'писатель':  'писателя или поэта',
+    'сценарист': 'сценариста',
+    'художник':  'художника, иллюстратора или дизайнера',
+}
+
+COMPLEXITY_WORD = {1: 'первый — лёгкий', 2: 'второй — средний', 3: 'третий — тяжёлый'}
+
 db = {}
 user_data = {}
 
@@ -146,7 +154,8 @@ def returning_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🔄 Сменить роль",               callback_data="change_role")],
         [InlineKeyboardButton(text="📊 Изменить уровень сложности",  callback_data="change_complexity")],
         [InlineKeyboardButton(text="⭐ Избранное",                   callback_data="favorites")],
-        [InlineKeyboardButton(text="💬 Оставить отзыв",              callback_data="feedback")],
+        [InlineKeyboardButton(text="💬 Оставить отзыв",             callback_data="feedback")],
+        [InlineKeyboardButton(text="📋 Правила бота",               callback_data="bot_rules")],
     ])
 
 def category_select_keyboard(complexity: int, selected: list) -> InlineKeyboardMarkup:
@@ -290,14 +299,14 @@ def generate_task(user_id: int, categories: list) -> tuple[str, dict]:
 
 async def show_main_menu(target, user_id: int):
     u = get_user(user_id)
-    role_label = ROLE_DISPLAY.get(u['role'], u['role'] or "—")
-    complexity_label = COMPLEXITY_LABELS.get(u['complexity'], str(u['complexity']))
+    role_gen = ROLE_GENITIVE.get(u['role'], u['role'] or "—")
+    complexity_word = COMPLEXITY_WORD.get(u['complexity'], str(u['complexity']))
     count = u['task_counter']
     text = (
-        f"С возвращением, {role_label}!\n\n"
-        f"Уровень сложности твоих заданий: *{complexity_label}*\n"
-        f"Всего ты сгенерировал *{count}* творческих спринтов.\n\n"
-        f"Что будем делать сегодня?"
+        f"С возвращением!\n\n"
+        f"Я помню, что ты выбрал(а): роль *{role_gen}*, уровень сложности *{complexity_word}*.\n"
+        f"Всего ты сгенерировал(а) *{count}* творческих спринтов.\n\n"
+        f"Что делаем дальше?"
     )
     if isinstance(target, types.Message):
         await target.answer(text, reply_markup=returning_keyboard(), parse_mode="Markdown")
@@ -318,9 +327,18 @@ async def cmd_start(message: types.Message, state: FSMContext):
     else:
         await state.set_state(Onboarding.role)
         await message.answer(
-            "🎨 *Творческий Генератор*\n\n"
-            "Создавай уникальные задания для письма, рисования и сценария!\n\n"
-            "Выбери свою роль для творчества:",
+            "Привет! Я бот для творческих спринтов.\n\n"
+            "Я собираю задания из случайных слов, чтобы помогать тебе придумывать тексты, сцены, иллюстрации и идеи.\n\n"
+            "*Как я работаю:*\n"
+            "1. Выбери, для кого нужны задания: писатель или поэт, сценарист, художник, иллюстратор или дизайнер.\n"
+            "2. Выбери один из трёх уровней сложности.\n"
+            "3. Нажми «Новое задание» и выбери категории, из которых я соберу для тебя творческое ТЗ.\n\n"
+            "❗️ *Важно:*\n"
+            "• В лёгком уровне доступны простые комбинации.\n"
+            "• В среднем уровне обязательны герои и предметы.\n"
+            "• В тяжёлом уровне обязательны жанр и атмосфера.\n"
+            "• Ты можешь сохранять лучшие задания в избранное и ставить спринтам лайки или дизлайки.\n\n"
+            "Начнём? Выбери свою роль:",
             reply_markup=role_keyboard(),
             parse_mode="Markdown",
         )
@@ -362,6 +380,33 @@ async def ob_complexity(callback: types.CallbackQuery, state: FSMContext):
 async def cb_main_menu(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     await show_main_menu(callback, callback.from_user.id)
+
+
+# ── Bot rules ─────────────────────────────────────────────────────────────────
+
+RULES_TEXT = (
+    "📋 *Правила работы бота*\n\n"
+    "• Ты сам выбираешь роль и уровень сложности.\n"
+    "• Уровень 1 — до 3 категорий.\n"
+    "• Уровень 2 — герои и предметы обязательны, всего до 4 категорий.\n"
+    "• Уровень 3 — обязательны жанр и атмосфера, можно выбрать все категории.\n"
+    "• Бот выдаёт задание после выбора категорий в формате несвязанных комбинаций слов, "
+    "только чтобы направить твою фантазию по заданному курсу.\n"
+    "• После генерации можно поставить лайк, дизлайк, сохранить в избранное или собрать новое задание.\n"
+    "• В избранном можно хранить лучшие задания и добавлять к ним комментарии.\n"
+    "• Отзывы приходят только владельцу бота. Статистика заданий тоже доступна только ему."
+)
+
+@dp.callback_query(F.data == "bot_rules")
+async def cb_bot_rules(callback: types.CallbackQuery):
+    await callback.message.edit_text(
+        RULES_TEXT,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 Главное меню", callback_data="main_menu")]
+        ]),
+        parse_mode="Markdown",
+    )
+    await callback.answer()
 
 
 # ── New task → Category selection ─────────────────────────────────────────────

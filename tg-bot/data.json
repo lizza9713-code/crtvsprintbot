@@ -1,0 +1,27 @@
+{
+  "user_data": {
+    "517496266": {
+      "role": null,
+      "complexity": null,
+      "favorites": [],
+      "task_counter": 0,
+      "last_task": null
+    },
+    "430334835": {
+      "role": null,
+      "complexity": null,
+      "favorites": [],
+      "task_counter": 0,
+      "last_task": null
+    },
+    "334092657": {
+      "role": "писатель",
+      "complexity": 3,
+      "favorites": [],
+      "task_counter": 0,
+      "last_task": null
+    }
+  },
+  "task_ratings": {},
+  "user_votes": {}
+}
